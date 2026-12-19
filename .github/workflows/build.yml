@@ -1,0 +1,61 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "build-tools;35.0.0 platforms;android-35"
+
+      - name: Prepare icon
+        run: |
+          mkdir -p android/res/drawable
+          sudo apt-get update -y && sudo apt-get install -y librsvg2-bin
+          rsvg-convert -w 192 -h 192 src/app/icon.svg -o android/res/drawable/icon.png
+
+      - name: Build APK
+        env:
+          BUILD_TOOLS: ${{ env.ANDROID_HOME }}/build-tools/35.0.0
+          ANDROID_JAR: ${{ env.ANDROID_HOME }}/platforms/android-35/android.jar
+        run: |
+          set -e
+          work=$(mktemp -d)
+          mkdir -p "$work"/{classes,dex}
+          "$BUILD_TOOLS/aapt2" compile --dir android/res -o "$work/res.zip"
+          "$BUILD_TOOLS/aapt2" link -o "$work/raw.apk" -I "$ANDROID_JAR" \
+            --manifest android/AndroidManifest.xml "$work/res.zip"
+          javac -encoding UTF-8 -source 8 -target 8 \
+            -bootclasspath "$ANDROID_JAR:$BUILD_TOOLS/core-lambda-stubs.jar" \
+            -d "$work/classes" android/*.java
+          "$BUILD_TOOLS/d8" --lib "$ANDROID_JAR" --min-api 24 \
+            --output "$work/dex" "$work"/classes/vn/vietnest/rental/*.class
+          (cd "$work/dex" && zip -q ../raw.apk classes.dex)
+          "$BUILD_TOOLS/zipalign" -f 4 "$work/raw.apk" "$work/aligned.apk"
+          keytool -genkeypair -alias test -keyalg RSA -keysize 2048 \
+            -keystore "$work/test.jks" -storepass android -keypass android \
+            -dname 'CN=VietNest Test' -validity 3650
+          "$BUILD_TOOLS/apksigner" sign --ks "$work/test.jks" \
+            --ks-pass pass:android --out VietNest.apk "$work/aligned.apk"
+          "$BUILD_TOOLS/apksigner" verify --verbose VietNest.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: VietNest
+          path: VietNest.apk
+          if-no-files-found: error
